@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="nl"><head><meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KNOK0007 Infofolder - vouwmockup</title>
+<style>
+html,body{margin:0;height:100%;background:#d3d0c8;font:13px/1.3 -apple-system,"Helvetica Neue",Arial,sans-serif;color:#222;overflow:hidden}
+#stage{position:absolute;inset:0 0 64px 0;background:radial-gradient(ellipse 75% 70% at 42% 45%,#e6e3dc 0%,#d6d3cb 55%,#c2beb5 100%)}
+canvas{display:block;cursor:grab}
+canvas:active{cursor:grabbing}
+#bar{position:absolute;left:0;right:0;bottom:0;height:64px;display:flex;align-items:center;justify-content:center;gap:10px;background:#f4f3ef;border-top:1px solid #c9c5bb;padding:0 16px}
+button{font:inherit;padding:7px 12px;border:1px solid #9a968c;background:#fff;border-radius:3px;cursor:pointer}
+button:hover{background:#eceae4}
+input[type=range]{width:min(34vw,360px)}
+#hint{position:absolute;left:16px;top:12px;color:#6b675e;pointer-events:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head><body>
+<div id="stage"></div>
+<div id="hint">Wikkelvouw, 3-luik A5 (open 441 x 210 mm, gesloten 148 x 210 mm). Sleep om te draaien, scroll om te zoomen.</div>
+<div id="bar">
+  <button data-t="0">Open</button>
+  <button data-t="1">Flap dicht</button>
+  <button data-t="2">Gesloten</button>
+  <input id="s" type="range" min="0" max="2" step="0.001" value="0">
+  <button id="play">Speel af</button>
+  <button id="flip">Draai om</button>
+</div>
+<img id="texIn" src="__INSIDE__" hidden>
+<img id="texOut" src="__OUTSIDE__" hidden>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---- sheet dimensions (mm), seen from the inside, left to right ----
+const W_A = 148, W_B = 148, W_C = 145, H = 210, W = W_A + W_B + W_C;
+const F1 = W_A, F2 = W_A + W_B;          // fold positions
+const Z1 = 3.4, Z2 = 1.8;                // crease widths: cover fold wraps around the flap
+const REST_A = 0.24, REST_C = 0.32;      // a folded sheet never lies fully flat
+const MAX_A = Math.PI - 0.045, MAX_C = Math.PI, SPRING_C = 0.13;   // closed cover gapes a little; the flap springs up until the cover holds it down
+const DROOP = 0.07;
+
+const q = new URLSearchParams(location.search);
+let t = parseFloat(q.get('t') || 0), flip = parseFloat(q.get('f') || 0) * Math.PI, anim = null;
+
+const stage = document.getElementById('stage'), slider = document.getElementById('s');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.VSMShadowMap;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(28, 1, 10, 6000);
+const az = parseFloat(q.get('az') || -14) * Math.PI / 180, el = parseFloat(q.get('el') || 54) * Math.PI / 180;
+const DIST = parseFloat(q.get('d') || 720);
+camera.position.set(DIST * Math.cos(el) * Math.sin(az), DIST * Math.sin(el), DIST * Math.cos(el) * Math.cos(az));
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 10, 0);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI / 2 - 0.03;
+controls.minDistance = 250; controls.maxDistance = 2600;
+controls.addEventListener('change', () => { dirty = true; });
+
+// ---- light: one soft key with shadows, sky fill ----
+const key = new THREE.DirectionalLight(0xfffaf3, __KEY__);
+key.position.set(-520, 470, 230);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.left = -420; key.shadow.camera.right = 420;
+key.shadow.camera.top = 420; key.shadow.camera.bottom = -420;
+key.shadow.camera.near = 100; key.shadow.camera.far = 1600;
+key.shadow.radius = 16; key.shadow.blurSamples = 25;
+key.shadow.bias = -0.0004; key.shadow.normalBias = 0.6;
+scene.add(key);
+scene.add(new THREE.HemisphereLight(0xffffff, 0xb9b2a6, __FILL__));
+
+// ---- table: only its shadow is drawn, the page background is the surface ----
+const table = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.ShadowMaterial({ opacity: 0.3, color: 0x2a2620 }));
+table.rotation.x = -Math.PI / 2; table.receiveShadow = true;
+scene.add(table);
+
+// ---- paper ----
+function tex(id) {
+  const tx = new THREE.Texture(document.getElementById(id));
+  tx.colorSpace = THREE.SRGBColorSpace;
+  tx.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tx.needsUpdate = true;
+  return tx;
+}
+function grain() {              // faint paper tooth so the light has something to catch
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), im = g.createImageData(256, 256);
+  for (let i = 0; i < im.data.length; i += 4) { const v = 118 + Math.random() * 20; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255; }
+  g.putImageData(im, 0, 0);
+  const tx = new THREE.CanvasTexture(c); tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.repeat.set(9, 4.5);
+  return tx;
+}
+const bump = grain();
+const matIn = new THREE.MeshStandardMaterial({ map: tex('texIn'), roughness: 0.88, metalness: 0, bumpMap: bump, bumpScale: 0.25, side: THREE.FrontSide, shadowSide: THREE.DoubleSide });
+const matOut = new THREE.MeshStandardMaterial({ map: tex('texOut'), roughness: 0.88, metalness: 0, bumpMap: bump, bumpScale: 0.25, side: THREE.BackSide });
+
+// samples along the sheet width: coarse on the panels, dense in the creases
+const U = [];
+function span(a, b, step) { const n = Math.max(1, Math.round((b - a) / step)); for (let i = 0; i < n; i++) U.push(a + (b - a) * i / n); }
+span(0, F1 - Z1 / 2, 5); span(F1 - Z1 / 2, F1 + Z1 / 2, Z1 / 16); span(F1 + Z1 / 2, F2 - Z2 / 2, 5);
+span(F2 - Z2 / 2, F2 + Z2 / 2, Z2 / 16); span(F2 + Z2 / 2, W, 5); U.push(W);
+const N = U.length, REF = U.findIndex(u => u >= F1 + Z1 / 2);
+
+const pos = new THREE.BufferAttribute(new Float32Array(N * 2 * 3), 3);
+const nor = new THREE.BufferAttribute(new Float32Array(N * 2 * 3), 3);
+const uvIn = new Float32Array(N * 2 * 2), uvOut = new Float32Array(N * 2 * 2), idx = [];
+for (let i = 0; i < N; i++) for (let j = 0; j < 2; j++) {
+  const k = (i * 2 + j) * 2;
+  uvIn[k] = U[i] / W; uvIn[k + 1] = j;
+  uvOut[k] = 1 - U[i] / W; uvOut[k + 1] = j;
+}
+for (let i = 0; i < N - 1; i++) { const a = i * 2, b = a + 2, c = a + 3, d = a + 1; idx.push(a, b, c, a, c, d); }
+function geo(uv) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', pos); g.setAttribute('normal', nor);
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx);
+  return g;
+}
+const lay = new THREE.Group();          // lays the sheet on the table
+lay.rotation.x = -Math.PI / 2;
+const turn = new THREE.Group();         // flips it over
+const inside = new THREE.Mesh(geo(uvIn), matIn), outside = new THREE.Mesh(geo(uvOut), matOut);
+inside.castShadow = inside.receiveShadow = outside.receiveShadow = true;
+inside.frustumCulled = outside.frustumCulled = false;
+turn.add(inside, outside); lay.add(turn); scene.add(lay);
+
+const ease = x => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
+const X = new Float32Array(N), Z = new Float32Array(N), PHI = new Float32Array(N);
+function heading(u, a, c) {
+  const a0 = F1 - Z1 / 2, a1 = F1 + Z1 / 2, c0 = F2 - Z2 / 2, c1 = F2 + Z2 / 2;
+  if (u < a0) return -a + DROOP * Math.sin(2 * a) * (a0 - u) / W_A;
+  if (u < a1) return -a * (a1 - u) / Z1;
+  if (u < c0) return 0;
+  if (u < c1) return c * (u - c0) / Z2;
+  return c - DROOP * Math.sin(2 * c) * (u - c1) / W_C;
+}
+function shape() {
+  const a = REST_A + (MAX_A - REST_A) * ease(t - 1), c = REST_C + (MAX_C - SPRING_C - REST_C) * ease(t) + SPRING_C * ease((t - 1) * 1.6);
+  X[0] = 0; Z[0] = 0;
+  for (let i = 0; i < N; i++) PHI[i] = heading(U[i], a, c);
+  for (let i = 1; i < N; i++) {
+    const m = heading((U[i] + U[i - 1]) / 2, a, c), du = U[i] - U[i - 1];
+    X[i] = X[i - 1] + Math.cos(m) * du; Z[i] = Z[i - 1] + Math.sin(m) * du;
+  }
+  const ox = X[REF] - (F1 + Z1 / 2) + (F1 + W_B / 2), oz = Z[REF];
+  const sf = Math.sin(flip), cf = Math.cos(flip);
+  let low = Infinity;
+  for (let i = 0; i < N; i++) {
+    const x = X[i] - ox, z = Z[i] - oz;
+    for (let j = 0; j < 2; j++) {
+      pos.setXYZ(i * 2 + j, x, (j - 0.5) * H, z);
+      nor.setXYZ(i * 2 + j, -Math.sin(PHI[i]), 0, Math.cos(PHI[i]));
+    }
+    low = Math.min(low, -x * sf + z * cf);
+  }
+  pos.needsUpdate = nor.needsUpdate = true;
+  turn.rotation.y = flip;
+  lay.position.y = -low + 0.25;       // the sheet always rests on the table
+  slider.value = t; dirty = true;
+}
+
+let dirty = true;
+function size() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h); camera.aspect = w / h;
+  camera.fov = w / h < 1.5 ? 28 * 1.5 / (w / h) : 28;
+  camera.updateProjectionMatrix(); dirty = true;
+}
+function go(key, to, ms) {
+  if (anim) cancelAnimationFrame(anim);
+  const from = key === 't' ? t : flip, t0 = performance.now();
+  (function step(now) {
+    const p = Math.min(1, (now - t0) / ms), v = from + (to - from) * (key === 't' ? p : ease(p));
+    if (key === 't') t = v; else flip = v;
+    shape(); if (p < 1) anim = requestAnimationFrame(step);
+  })(t0);
+}
+document.querySelectorAll('button[data-t]').forEach(b => b.onclick = () => { const to = +b.dataset.t; go('t', to, Math.max(500, Math.abs(to - t) * 1300)); });
+document.getElementById('play').onclick = () => { t = 0; shape(); go('t', 2, 3600); };
+document.getElementById('flip').onclick = () => go('f', Math.round(flip / Math.PI + 1) * Math.PI, 1100);
+slider.oninput = () => { if (anim) cancelAnimationFrame(anim); t = +slider.value; shape(); };
+addEventListener('resize', size);
+size(); shape();
+(function loop() {
+  controls.update();
+  if (dirty) { renderer.render(scene, camera); dirty = false; document.body.dataset.ready = '1'; }
+  requestAnimationFrame(loop);
+})();
+</script></body></html>
