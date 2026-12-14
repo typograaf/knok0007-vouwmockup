@@ -1,6 +1,6 @@
 // Exports six pages of the active InDesign document to tools/pages/p1..p6.jpg
 // p1-p3 = outside spread (flap, back, cover), p4-p6 = inside spread.
-var FIRST = 19;
+var FIRST = 28;
 var d = app.activeDocument;
 var dir = new Folder(File($.fileName).parent.fsName + "/pages");
 if (!dir.exists) dir.create();
